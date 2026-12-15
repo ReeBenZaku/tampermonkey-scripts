@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PBBG 网页游戏大模型汉化插件
 // @namespace    https://pbbg-llm-translator.local/
-// @version      2.1.1
+// @version      2.1.2
 // @description  专为英文文字网页游戏（Torn、NationStates、Fallen London、Cartel Empire 等）打造的四级省钱大模型汉化插件：按根域名分桶词典、本地零成本引擎、纯文本块合并、Shadow DOM/iframe 穿透、本域名累计计费、日志导出。
 // @author       PBBG Translator
 // @match        *://*/*
@@ -27,7 +27,7 @@
   // =========================================================================
   // 0. 常量与服务商配置
   // =========================================================================
-  const SCRIPT_VERSION = '2.1.1';
+  const SCRIPT_VERSION = '2.1.2';
   const CFG_KEY = 'pbbg_tr_cfg_v2';
   const LOG_KEY = 'pbbg_tr_logs_v2';
   const DOMAIN_STATS_KEY = 'pbbg_tr_domain_stats_v2';
@@ -1748,8 +1748,10 @@
     capsuleEl = document.createElement('div');
     capsuleEl.id = 'pbbg-tr-capsule';
     capsuleEl.setAttribute('data-pbbg-ui', '1');
-    capsuleEl.style.right = `${cfg.btnPos.right}px`;
-    capsuleEl.style.bottom = `${cfg.btnPos.bottom}px`;
+    const initR = Math.max(4, Math.min(Math.max(4, window.innerWidth - 60), cfg.btnPos.right ?? 14));
+    const initB = Math.max(4, Math.min(Math.max(4, window.innerHeight - 60), cfg.btnPos.bottom ?? 140));
+    capsuleEl.style.right = `${initR}px`;
+    capsuleEl.style.bottom = `${initB}px`;
 
     mainBtnEl = document.createElement('button');
     mainBtnEl.id = 'pbbg-tr-main-btn';
@@ -1789,7 +1791,7 @@
         }
       }, 500);
 
-      capsuleEl.setPointerCapture && capsuleEl.setPointerCapture(e.pointerId);
+      try { mainBtnEl.setPointerCapture && mainBtnEl.setPointerCapture(e.pointerId); } catch (_) {}
     }
 
     function onPointerMove(e) {
@@ -1809,7 +1811,8 @@
       }
     }
 
-    function onPointerUp() {
+    function onPointerUp(e) {
+      try { if (e && mainBtnEl.releasePointerCapture) mainBtnEl.releasePointerCapture(e.pointerId); } catch (_) {}
       if (pressTimer) {
         clearTimeout(pressTimer);
         pressTimer = null;
@@ -1838,6 +1841,7 @@
       }
     }
 
+    mainBtnEl.addEventListener('contextmenu', (e) => e.preventDefault());
     mainBtnEl.addEventListener('pointerdown', onPointerDown);
     mainBtnEl.addEventListener('pointermove', onPointerMove);
     mainBtnEl.addEventListener('pointerup', onPointerUp);
