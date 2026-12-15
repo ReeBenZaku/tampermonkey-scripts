@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PBBG 网页游戏大模型汉化插件
 // @namespace    https://pbbg-llm-translator.local/
-// @version      2.1.0
+// @version      2.1.1
 // @description  专为英文文字网页游戏（Torn、NationStates、Fallen London、Cartel Empire 等）打造的四级省钱大模型汉化插件：按根域名分桶词典、本地零成本引擎、纯文本块合并、Shadow DOM/iframe 穿透、本域名累计计费、日志导出。
 // @author       PBBG Translator
 // @match        *://*/*
@@ -15,9 +15,8 @@
 // @connect      api.xiaomimimo.com
 // @connect      api.openai.com
 // @connect      *
-// === 如需开启 GitHub 自动更新，上传到公开仓库后取消下方两行注释并替换用户名/仓库名 ===
-// @updateURL    https://cdn.jsdelivr.net/gh/<你的GitHub用户名>/<仓库名>@main/pbbg-llm-translator.user.js
-// @downloadURL  https://cdn.jsdelivr.net/gh/<你的GitHub用户名>/<仓库名>@main/pbbg-llm-translator.user.js
+// @updateURL    https://raw.githubusercontent.com/ReeBenZaku/tampermonkey-scripts/main/pbbg-llm-translator.user.js
+// @downloadURL  https://raw.githubusercontent.com/ReeBenZaku/tampermonkey-scripts/main/pbbg-llm-translator.user.js
 // ==/UserScript==
 
 (function () {
@@ -28,7 +27,7 @@
   // =========================================================================
   // 0. 常量与服务商配置
   // =========================================================================
-  const SCRIPT_VERSION = '2.1.0';
+  const SCRIPT_VERSION = '2.1.1';
   const CFG_KEY = 'pbbg_tr_cfg_v2';
   const LOG_KEY = 'pbbg_tr_logs_v2';
   const DOMAIN_STATS_KEY = 'pbbg_tr_domain_stats_v2';
