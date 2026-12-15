@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         PBBG 网页游戏大模型汉化插件
 // @namespace    https://pbbg-llm-translator.local/
-// @version      2.1.4
+// @version      2.1.5
 // @description  专为英文文字网页游戏（Torn、NationStates、Fallen London、Cartel Empire 等）打造的四级省钱大模型汉化插件：按根域名分桶词典、本地零成本引擎、纯文本块合并、Shadow DOM/iframe 穿透、本域名累计计费、日志导出。
 // @author       PBBG Translator
+// @license      MIT
 // @match        *://*/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
@@ -27,7 +28,7 @@
   // =========================================================================
   // 0. 常量与服务商配置
   // =========================================================================
-  const SCRIPT_VERSION = '2.1.4';
+  const SCRIPT_VERSION = '2.1.5';
   const CFG_KEY = 'pbbg_tr_cfg_v2';
   const LOG_KEY = 'pbbg_tr_logs_v2';
   const DOMAIN_STATS_KEY = 'pbbg_tr_domain_stats_v2';
@@ -49,14 +50,17 @@
       endpoint: 'https://api.deepseek.com/chat/completions',
       defaultModel: 'deepseek-chat',
       models: ['deepseek-chat', 'deepseek-reasoner'],
+      concurrency: 3,
       // 人民币 / 1M tokens (标准价参考)
       pricing: { cacheHit: 0.04, cacheMiss: 2.0, output: 8.0 }
     },
     glm: {
-      name: '智谱 GLM',
+      name: '智谱 GLM (免费)',
       endpoint: 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
-      defaultModel: 'glm-4.5-flash',
-      models: ['glm-4.5-flash', 'glm-4-flash', 'glm-4-air'],
+      defaultModel: 'glm-4.7-flash',
+      models: ['glm-4.7-flash', 'glm-4-flash-250414', 'glm-4.5-flash', 'glm-4-air'],
+      concurrency: 1,
+      disableThinking: true,
       pricing: { cacheHit: 0.0, cacheMiss: 0.0, output: 0.0 }
     },
     mimo: {
@@ -64,6 +68,7 @@
       endpoint: 'https://api.xiaomimimo.com/v1/chat/completions',
       defaultModel: 'mimo-v2.6-flash',
       models: ['mimo-v2.6-flash'],
+      concurrency: 3,
       pricing: { cacheHit: 0.1, cacheMiss: 0.5, output: 2.0 }
     },
     chatgpt: {
@@ -71,6 +76,7 @@
       endpoint: 'https://api.openai.com/v1/chat/completions',
       defaultModel: 'gpt-4o-mini',
       models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4.1-nano'],
+      concurrency: 3,
       pricing: { cacheHit: 0.54, cacheMiss: 1.08, output: 4.32 }
     }
   };
@@ -787,6 +793,7 @@
   // 9. 扫描与四级省钱漏斗
   // =========================================================================
   let pendingQueue = new Map(); // maskedKey -> { masked, cat, targets: [] }
+  const inFlightMap = new Map(); // maskedKey -> item (在途去重，合并新增目标)
   let batchTimer = null;
   let activeRequests = 0;
   let totalQueuedBatches = 0;
@@ -823,6 +830,13 @@
 
     // 已经在本页被 API 成功处理过（如模型选择保留原文），不再重发
     if (processedKeys.has(masked)) return;
+
+    // 已在途请求去重：挂载回调目标，待返回时一并写入，避免并发重发
+    const inFlightItem = inFlightMap.get(masked);
+    if (inFlightItem) {
+      inFlightItem.targets.push({ nums, applyFn });
+      return;
+    }
 
     // 第 4 级：进入待发 AI 批次队列
     let item = pendingQueue.get(masked);
@@ -953,6 +967,18 @@
       const inputLines = items.map((it, idx) => `${idx}|${it.masked.replace(/\r?\n/g, ' ')}`).join('\n');
       const startTime = Date.now();
 
+      const reqBody = {
+        model,
+        temperature: 0.2,
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user', content: inputLines }
+        ]
+      };
+      if (p.disableThinking && !/z1/i.test(model)) {
+        reqBody.thinking = { type: 'disabled' };
+      }
+
       GM_xmlhttpRequest({
         method: 'POST',
         url: p.endpoint,
@@ -960,14 +986,7 @@
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${apiKey}`
         },
-        data: JSON.stringify({
-          model,
-          temperature: 0.2,
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user', content: inputLines }
-          ]
-        }),
+        data: JSON.stringify(reqBody),
         timeout: 45000,
         onload: (res) => {
           const durationMs = Date.now() - startTime;
@@ -1086,8 +1105,11 @@
 
     const allItems = Array.from(pendingQueue.values());
     pendingQueue.clear();
+    for (const it of allItems) {
+      inFlightMap.set(it.masked, it);
+    }
 
-    // 切分成批次（最多 60 条 或 3200 字符）
+    // 切分成批次（最多 25 条 或 1200 字符）
     let curBatch = [];
     let curChars = 0;
     for (const it of allItems) {
@@ -1111,7 +1133,9 @@
 
   function pumpBatches() {
     if (!isEnabled) return;
-    while (activeRequests < MAX_CONCURRENCY && batchList.length > 0) {
+    const providerCfg = PROVIDERS[cfg.provider] || PROVIDERS.deepseek;
+    const maxConc = providerCfg.concurrency || MAX_CONCURRENCY;
+    while (activeRequests < maxConc && batchList.length > 0) {
       const batch = batchList.shift();
       const runId = currentRunId;
       activeRequests++;
@@ -1120,6 +1144,11 @@
       callLLM(batch, runId).then((res) => {
         activeRequests--;
         completedBatches++;
+        for (const item of batch) {
+          if (inFlightMap.get(item.masked) === item) {
+            inFlightMap.delete(item.masked);
+          }
+        }
 
         if (runId !== currentRunId || !isEnabled) return;
 
@@ -1155,6 +1184,11 @@
           if (!noKeyWarned) {
             noKeyWarned = true;
             showToast(res.error, false);
+          }
+          for (const b of batchList) {
+            for (const item of b) {
+              if (inFlightMap.get(item.masked) === item) inFlightMap.delete(item.masked);
+            }
           }
           batchList = [];
         } else if (!res.aborted && res.error) {
@@ -1288,6 +1322,7 @@
       batchTimer = null;
     }
     pendingQueue.clear();
+    inFlightMap.clear();
     batchList = [];
     stopObserver();
     restoreAllOriginal();
@@ -1498,7 +1533,7 @@
           <input class="pbbg-input" id="pbbg-apikey" type="password" placeholder="粘贴 ${p.name} API Key（留空则纯离线词典模式）" value="${(cfg.keys[cfg.provider] || '').replace(/"/g, '&quot;')}">
         </div>
         <div class="pbbg-row">
-          <label class="pbbg-label">自定义模型（留空默认：${p.defaultModel}）</label>
+          <label class="pbbg-label" id="pbbg-model-label">自定义模型（留空默认：${p.defaultModel}）</label>
           <input class="pbbg-input" id="pbbg-model" type="text" placeholder="${p.defaultModel}" value="${(cfg.models[cfg.provider] || '').replace(/"/g, '&quot;')}">
         </div>
         <div class="pbbg-row">
@@ -1572,6 +1607,8 @@
         keyInp.placeholder = `粘贴 ${np.name} API Key（留空则纯离线词典模式）`;
         modInp.value = editingModels[curProv] || '';
         modInp.placeholder = np.defaultModel;
+        const modLbl = body.querySelector('#pbbg-model-label');
+        if (modLbl) modLbl.textContent = `自定义模型（留空默认：${np.defaultModel}）`;
       };
 
       body.querySelector('#pbbg-save-btn').onclick = () => {
