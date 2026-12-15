@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PBBG 网页游戏大模型汉化插件
 // @namespace    https://pbbg-llm-translator.local/
-// @version      2.1.2
+// @version      2.1.4
 // @description  专为英文文字网页游戏（Torn、NationStates、Fallen London、Cartel Empire 等）打造的四级省钱大模型汉化插件：按根域名分桶词典、本地零成本引擎、纯文本块合并、Shadow DOM/iframe 穿透、本域名累计计费、日志导出。
 // @author       PBBG Translator
 // @match        *://*/*
@@ -27,7 +27,7 @@
   // =========================================================================
   // 0. 常量与服务商配置
   // =========================================================================
-  const SCRIPT_VERSION = '2.1.2';
+  const SCRIPT_VERSION = '2.1.4';
   const CFG_KEY = 'pbbg_tr_cfg_v2';
   const LOG_KEY = 'pbbg_tr_logs_v2';
   const DOMAIN_STATS_KEY = 'pbbg_tr_domain_stats_v2';
@@ -36,11 +36,11 @@
 
   const MAX_DICT_ENTRY_LEN = 1200;
   const MAX_LOG_ENTRIES = 300;
-  const BATCH_DEBOUNCE_MS = 1000;
-  const SCROLL_DEBOUNCE_MS = 650;
-  const MAX_BATCH_ITEMS = 60;
-  const MAX_BATCH_CHARS = 3200;
-  const MAX_CONCURRENCY = 2;
+  const BATCH_DEBOUNCE_MS = 0;
+  const SCROLL_DEBOUNCE_MS = 0;
+  const MAX_BATCH_ITEMS = 25;
+  const MAX_BATCH_CHARS = 1200;
+  const MAX_CONCURRENCY = 3;
   const DICT_FLUSH_MS = 2500;
 
   const PROVIDERS = {
@@ -686,6 +686,7 @@
 
   // 本页会话统计（仅用于显示“本次 +¥X”）
   let sessionLocalHits = 0;
+  const countedLocalEls = new WeakSet();
   let sessionReqs = 0;
   let sessionTokens = 0;
   let sessionCost = 0;
@@ -802,7 +803,10 @@
     const localHit = tryLocalTranslate(norm);
     if (localHit) {
       applyFn(localHit);
-      sessionLocalHits++;
+      if (el && !countedLocalEls.has(el)) {
+        countedLocalEls.add(el);
+        sessionLocalHits++;
+      }
       return;
     }
 
@@ -810,7 +814,10 @@
     const { masked, nums } = maskNumbers(norm);
     if (siteDict[masked]) {
       applyFn(unmaskNumbers(siteDict[masked], nums));
-      sessionLocalHits++;
+      if (el && !countedLocalEls.has(el)) {
+        countedLocalEls.add(el);
+        sessionLocalHits++;
+      }
       return;
     }
 
@@ -1059,8 +1066,15 @@
   let noKeyWarned = false;
 
   function scheduleBatchFlush(delay = BATCH_DEBOUNCE_MS) {
-    if (batchTimer) clearTimeout(batchTimer);
-    batchTimer = setTimeout(flushPendingToBatches, delay);
+    if (batchTimer) {
+      clearTimeout(batchTimer);
+      batchTimer = null;
+    }
+    if (delay <= 0) {
+      flushPendingToBatches();
+    } else {
+      batchTimer = setTimeout(flushPendingToBatches, delay);
+    }
   }
 
   function flushPendingToBatches() {
@@ -1172,11 +1186,12 @@
         const nodes = Array.from(scanQueue);
         scanQueue.clear();
         // 父子去重：若父节点已在队列里，跳过子节点
+        const prevHits = sessionLocalHits;
         const roots = nodes.filter((n) => !nodes.some((other) => other !== n && other.contains && other.contains(n)));
         for (const r of roots) scanRoot(r);
         if (pendingQueue.size > 0) scheduleBatchFlush(BATCH_DEBOUNCE_MS);
-        else updateTopBar();
-      }, 280);
+        else if (sessionLocalHits > prevHits) updateTopBar();
+      }, 60);
     }
   }
 
@@ -1188,7 +1203,7 @@
       if (!isEnabled) return;
       scanRoot(document.body);
       if (pendingQueue.size > 0) scheduleBatchFlush(SCROLL_DEBOUNCE_MS);
-    }, 320);
+    }, 120);
   }
 
   function startObserver() {
@@ -1257,7 +1272,7 @@
     startObserver();
     scanRoot(document.body);
     if (pendingQueue.size > 0) {
-      scheduleBatchFlush(350);
+      scheduleBatchFlush(0);
     } else if (isManual) {
       const ds = getDomainStats();
       showToast(`已扫描：本地/词典命中 ${sessionLocalHits} 条 · 本域名累计 ${formatRmb(ds.costRmb)}`, false);
@@ -1289,7 +1304,7 @@
     noKeyWarned = false;
     scanRoot(document.body);
     if (pendingQueue.size > 0) {
-      scheduleBatchFlush(200);
+      scheduleBatchFlush(0);
     } else {
       showToast('已重新扫描：当前可见区域暂无新的未翻译英文', false);
     }
@@ -1424,11 +1439,11 @@
     const isWorking = activeRequests > 0 || batchList.length > 0 || pendingQueue.size > 0;
 
     if (isWorking) {
-      topBarEl.textContent = `翻译中 (${completedBatches}/${Math.max(1, totalQueuedBatches)}) · 本地命中 ${sessionLocalHits} · 本域名累计 ${formatRmb(ds.costRmb)}`;
+      topBarEl.textContent = `翻译中 (${completedBatches}/${Math.max(1, totalQueuedBatches)}) · 本地命中 ${sessionLocalHits} · 本域名累计 ${formatRmb(ds.costRmb)}（${ds.reqs}次）`;
       topBarEl.style.display = 'block';
     } else if (sessionReqs > 0 || sessionLocalHits > 0) {
-      const deltaStr = sessionCost > 0 ? `（本次 +${formatRmb(sessionCost)} · ${sessionTokens} tok）` : '';
-      topBarEl.textContent = `已完成 · 本地命中 ${sessionLocalHits} · 本域名累计 ${formatRmb(ds.costRmb)}${deltaStr}`;
+      const diffStr = (sessionCost > 0 && ds.costRmb > sessionCost + 0.00005) ? ` · 本页 +${formatRmb(sessionCost)}` : '';
+      topBarEl.textContent = `已完成 · 本地命中 ${sessionLocalHits} · 本域名累计 ${formatRmb(ds.costRmb)}（${ds.reqs}次/${ds.totalTokens} tok${diffStr}）`;
       topBarEl.style.display = 'block';
       topBarHideTimer = setTimeout(() => {
         if (topBarEl) topBarEl.style.display = 'none';
@@ -1876,7 +1891,7 @@
     updateCapsuleUI();
 
     if (isAutoEnabledHere()) {
-      setTimeout(() => enableTranslation(false), 300);
+      setTimeout(() => enableTranslation(false), 60);
     }
   }
 
